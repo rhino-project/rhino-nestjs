@@ -17,6 +17,13 @@ export interface CreateInvitationInput {
   routeGroup?: string | null;
 }
 
+/** Who is acting on an existing invitation, and from which organization. */
+export interface InvitationActor {
+  /** The organization of the request. Without one, only invitations that have none are reachable. */
+  organization?: any;
+  user?: any;
+}
+
 /**
  * Invitation lifecycle: create/resend/cancel/accept with token-based acceptance.
  * Mirrors Laravel's InvitationController + OrganizationInvitation model.
@@ -50,6 +57,37 @@ export class InvitationService {
     return false;
   }
 
+  /**
+   * An invitation the actor may manage. One of another organization answers the
+   * same 404 as one that does not exist. Resending returns a new token, so
+   * without this check an outsider could take the invitation for themselves.
+   */
+  private async findFor(id: number, actor?: InvitationActor): Promise<any> {
+    const invitation: any = await this.delegate().findUnique({ where: { id } });
+    if (!invitation) throw new NotFoundException('Invitation not found');
+    if (actor) {
+      if ((invitation.organizationId ?? null) !== (actor.organization?.id ?? null)) {
+        throw new NotFoundException('Invitation not found');
+      }
+      this.assertInviterInGroup(actor.user, invitation.routeGroup ?? null, actor.organization);
+    }
+    return invitation;
+  }
+
+  /**
+   * When enforcement is on, the inviter must themselves be a member of the group
+   * they are inviting into (design §8). NULL (wildcard) skips this: a wildcard
+   * inviter can invite into any group.
+   */
+  private assertInviterInGroup(inviter: any, routeGroup: string | null, org: any): void {
+    if (!this.config.enforceGroupMembership() || routeGroup == null) return;
+    if (!this.inviterIsMember(inviter, routeGroup, org)) {
+      // Coarse membership denial → 403 for parity with Laravel/Rails
+      // (Decision 9.C), matching the controller's gate.
+      throw RhinoException.membershipDenied('You are not a member of that group');
+    }
+  }
+
   private expiresAt(): Date {
     const days = this.config.invitationsConfig().expiresDays;
     const d = new Date();
@@ -65,27 +103,19 @@ export class InvitationService {
 
   async create(input: CreateInvitationInput) {
     const cfg = this.config.invitationsConfig();
-    if (cfg.allowedRoles) {
-      const role = await this.prisma.model('role').findUnique({ where: { id: input.roleId } });
-      if (!role || !cfg.allowedRoles.includes((role as any).slug)) {
-        throw new BadRequestException('Role not allowed for invitations');
-      }
+    const role = await this.prisma.model('role').findUnique({ where: { id: input.roleId } });
+    if (!role) {
+      throw RhinoException.validationFailed({ roleId: ['The selected roleId is invalid.'] });
+    }
+    if (cfg.allowedRoles && !cfg.allowedRoles.includes((role as any).slug)) {
+      throw new BadRequestException('Role not allowed for invitations');
     }
     const routeGroup = input.routeGroup ?? null;
     // The `public` group has no auth, so it cannot be invited into (design §8).
     if (routeGroup === 'public') {
       throw new BadRequestException('Cannot invite into the public group');
     }
-    // When enforcement is on, the inviter must themselves be a member of the
-    // group they are inviting into (design §8). NULL (wildcard) skips this — a
-    // wildcard inviter can invite into any group.
-    if (this.config.enforceGroupMembership() && routeGroup != null) {
-      if (!this.inviterIsMember(input.invitedBy, routeGroup, input.organization)) {
-        // Coarse membership denial → 403 for parity with Laravel/Rails
-        // (Decision 9.C), matching the controller's gate.
-        throw RhinoException.membershipDenied('You are not a member of that group');
-      }
-    }
+    this.assertInviterInGroup(input.invitedBy, routeGroup, input.organization);
     // Tenant groups carry an org; non-tenant groups store a NULL org. Default
     // to using the org (legacy behavior) — only drop it when enforcement is on
     // AND the group is positively non-tenant, keeping flag-off paths unchanged.
@@ -94,6 +124,14 @@ export class InvitationService {
       routeGroup != null &&
       !this.config.isTenantGroup(routeGroup);
     const organizationId = dropOrg ? null : input.organization?.id ?? null;
+    const pending: any[] = await this.delegate().findMany({
+      where: { email: input.email, organizationId, status: 'pending' },
+    });
+    if (pending.some((p) => (p.routeGroup ?? null) === routeGroup && !this.isExpired(p))) {
+      throw RhinoException.validationFailed({
+        email: ['A pending invitation already exists for this email'],
+      });
+    }
     const token = this.generateToken();
     const invitation = await this.delegate().create({
       data: {
@@ -113,10 +151,10 @@ export class InvitationService {
     return invitation;
   }
 
-  async resend(id: number) {
-    const invitation = await this.delegate().findUnique({ where: { id } });
-    if (!invitation) throw new NotFoundException('Invitation not found');
-    if ((invitation as any).status !== 'pending') {
+  /** Pass the actor for a request. Without it, the caller must check access. */
+  async resend(id: number, actor?: InvitationActor) {
+    const invitation = await this.findFor(id, actor);
+    if (invitation.status !== 'pending') {
       throw new BadRequestException('Only pending invitations can be resent');
     }
     const refreshed = await this.delegate().update({
@@ -128,10 +166,10 @@ export class InvitationService {
     return refreshed;
   }
 
-  async cancel(id: number) {
-    const invitation = await this.delegate().findUnique({ where: { id } });
-    if (!invitation) throw new NotFoundException('Invitation not found');
-    if ((invitation as any).status !== 'pending') {
+  /** Pass the actor for a request. Without it, the caller must check access. */
+  async cancel(id: number, actor?: InvitationActor) {
+    const invitation = await this.findFor(id, actor);
+    if (invitation.status !== 'pending') {
       throw new BadRequestException('Only pending invitations can be cancelled');
     }
     return this.delegate().update({
@@ -140,7 +178,12 @@ export class InvitationService {
     });
   }
 
-  async accept(token: string, userId?: number) {
+  private isExpired(invitation: any): boolean {
+    return invitation.expiresAt != null && invitation.expiresAt < new Date();
+  }
+
+  /** The invitation of a token, or an error if it can no longer be accepted. */
+  async findAcceptable(token: string): Promise<any> {
     const invitation = await this.delegate().findUnique({
       where: { token },
       include: { organization: true, role: true },
@@ -148,11 +191,15 @@ export class InvitationService {
     if (!invitation) throw new NotFoundException('Invitation not found');
     const inv: any = invitation;
     if (inv.status !== 'pending') throw new BadRequestException('Invitation no longer valid');
-    if (inv.expiresAt < new Date()) {
+    if (this.isExpired(inv)) {
       await this.delegate().update({ where: { id: inv.id }, data: { status: 'expired' } });
       throw new BadRequestException('Invitation expired');
     }
+    return inv;
+  }
 
+  async accept(token: string, userId?: number) {
+    const inv = await this.findAcceptable(token);
     const routeGroup = inv.routeGroup ?? inv.route_group ?? null;
 
     if (!userId) {

@@ -3,12 +3,17 @@ import { InvitationService } from './invitation.service';
 import { PrismaService } from '../prisma/prisma.service';
 import { RhinoConfigService, normalizeConfig } from '../rhino.config';
 
-// Coverage for invitation create/cancel guards. No production code changes.
+// Coverage for invitation create/cancel guards.
 describe('InvitationService — coverage', () => {
   function setup(initial: any[] = [], cfgOverrides: any = {}) {
     let autoId = 1;
     const store = initial.map((i) => ({ ...i }));
     const delegate = {
+      findMany: jest.fn(({ where }: any) =>
+        Promise.resolve(
+          store.filter((r: any) => Object.entries(where).every(([k, v]) => r[k] === v)),
+        ),
+      ),
       findUnique: jest.fn(({ where }: any) =>
         Promise.resolve(store.find((r: any) => r.id === where.id || r.token === where.token) ?? null),
       ),
@@ -76,6 +81,16 @@ describe('InvitationService — coverage', () => {
   it('resend rejects a non-pending invitation', async () => {
     const { svc } = setup([{ id: 1, status: 'cancelled', organizationId: 5 }]);
     await expect(svc.resend(1)).rejects.toBeInstanceOf(BadRequestException);
+  });
+
+  it('resend into a group the inviter is not in is refused, with enforcement on (403)', async () => {
+    const { svc, store } = setup(
+      [{ id: 1, token: 'OLD', status: 'pending', organizationId: null, routeGroup: 'admin' }],
+      { auth: { enforceGroupMembership: true }, routeGroups: { admin: { models: '*' }, driver: { models: '*' } } },
+    );
+    const user = { id: 1, userRoles: [{ routeGroup: 'driver', organizationId: null }] };
+    await expect(svc.resend(1, { user })).rejects.toMatchObject({ code: 'MEMBERSHIP_DENIED' });
+    expect(store[0].token).toBe('OLD');
   });
 
   it('cancel of a missing invitation is a 404', async () => {

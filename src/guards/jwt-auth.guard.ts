@@ -22,12 +22,20 @@ export class JwtAuthGuard implements CanActivate {
     private readonly config: RhinoConfigService,
   ) {}
 
+  private isInvitationAccept(req: any): boolean {
+    const path = String(req.originalUrl ?? req.url ?? '').split('?')[0].replace(/\/+$/, '');
+    return req.method === 'POST' && path.endsWith('/invitations/accept');
+  }
+
   async canActivate(context: ExecutionContext): Promise<boolean> {
     const req = context.switchToHttp().getRequest<RhinoRequest>();
     if (req.__skipAuth) return true;
     const header = String(req.headers?.authorization ?? '');
     const [scheme, token] = header.split(' ');
     if (scheme !== 'Bearer' || !token) {
+      // Someone invited may not have an account yet. The token in the body
+      // decides, and a signed-in user is still loaded below.
+      if (this.isInvitationAccept(req)) return true;
       throw RhinoException.unauthorized('Missing bearer token');
     }
     const payload = this.auth.verifyToken(token);

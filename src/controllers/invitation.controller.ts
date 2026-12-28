@@ -141,13 +141,13 @@ export class InvitationController {
   @Post(':id/resend')
   async resend(@Req() req: any, @Param('id') id: string) {
     this.assertCanInvite(req, (req.__routeGroup as string | undefined) ?? null, 'resend');
-    return this.invitations.resend(parseInt(id, 10));
+    return this.invitations.resend(parseInt(id, 10), { organization: req.organization, user: req.user });
   }
 
   @Delete(':id')
   async cancel(@Req() req: any, @Param('id') id: string) {
     this.assertCanInvite(req, (req.__routeGroup as string | undefined) ?? null, 'cancel');
-    return this.invitations.cancel(parseInt(id, 10));
+    return this.invitations.cancel(parseInt(id, 10), { organization: req.organization, user: req.user });
   }
 
   @Post('accept')

@@ -40,6 +40,19 @@ describe('JwtAuthGuard', () => {
     await expect(guard.canActivate(makeCtx(req))).resolves.toBe(true);
   });
 
+  it('lets a signed-out person reach only the endpoint that accepts an invitation', async () => {
+    const { guard } = makeGuard({ findUnique: jest.fn() });
+    const allowed = (method: string, originalUrl: string) =>
+      guard.canActivate(makeCtx({ headers: {}, method, originalUrl }));
+
+    await expect(allowed('POST', '/api/invitations/accept')).resolves.toBe(true);
+    await expect(allowed('GET', '/api/invitations/accept')).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(allowed('POST', '/api/acme/invitations')).rejects.toMatchObject({ code: 'UNAUTHORIZED' });
+    await expect(allowed('POST', '/api/acme/tickets?x=/invitations/accept')).rejects.toMatchObject({
+      code: 'UNAUTHORIZED',
+    });
+  });
+
   it('rejects when Authorization header is missing', async () => {
     const { guard } = makeGuard({ findUnique: jest.fn() });
     await expect(

@@ -101,6 +101,7 @@ describe('AuthController (integration)', () => {
     });
     expect(res.token).toBeTruthy();
     expect(res.user).toMatchObject({ email: 'a@b.c', name: 'Alice' });
+    expect(res.user).not.toHaveProperty('password');
     expect((res as any).accepted).toBe(true);
     // UserRole row was written linking user ↔ org
     expect(env.client._data.userRole).toHaveLength(1);
@@ -108,6 +109,28 @@ describe('AuthController (integration)', () => {
       organizationId: 5,
       roleId: 9,
     });
+  });
+
+  it.each([
+    ['an unknown token', { invitationToken: 'made-up' }, {}],
+    ['another email', { email: 'other@b.c' }, {}],
+    ['a used invitation', {}, { status: 'accepted' }],
+    ['an expired invitation', {}, { expiresAt: new Date(Date.now() - 1000) }],
+  ])('register with %s creates no user', async (_name, dto, invitation) => {
+    const env = buildEnv({ models: {}, auth: { jwtSecret: 't' } });
+    env.client._data.organizationInvitation = [
+      {
+        id: 1, token: 'invite-token', email: 'a@b.c', status: 'pending', organizationId: 5, roleId: 9,
+        expiresAt: new Date(Date.now() + 60_000), ...invitation,
+      },
+    ];
+    await expect(
+      env.controllers.auth.register({
+        email: 'a@b.c', password: 'hunter2', invitationToken: 'invite-token', name: 'Alice', ...dto,
+      }),
+    ).rejects.toThrow();
+    expect(env.client._data.user ?? []).toHaveLength(0);
+    expect(env.client._data.userRole ?? []).toHaveLength(0);
   });
 
   it('password reset flow', async () => {

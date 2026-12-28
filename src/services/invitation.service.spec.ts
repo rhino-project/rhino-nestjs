@@ -54,7 +54,11 @@ describe('InvitationService', () => {
   it('calls notificationHandler if configured', async () => {
     const handler = jest.fn();
     const prisma = new PrismaService({
-      organizationInvitation: { create: jest.fn().mockResolvedValue({ id: 1 }) },
+      organizationInvitation: {
+        findMany: jest.fn().mockResolvedValue([]),
+        create: jest.fn().mockResolvedValue({ id: 1 }),
+      },
+      role: { findUnique: jest.fn().mockResolvedValue({ id: 1, slug: 'admin' }) },
     });
     const config = new RhinoConfigService(
       normalizeConfig({ models: {}, invitations: { notificationHandler: handler } }),
@@ -145,6 +149,51 @@ describe('InvitationService', () => {
     expect(userRole.create).toHaveBeenCalledWith({
       data: { userId: 42, organizationId: 5, roleId: 9, routeGroup: null, permissions: [] },
     });
+  });
+
+  describe('an invitation of another organization', () => {
+    const pending = { id: 1, token: 'OLD', status: 'pending', expiresAt: new Date(), organizationId: 5 };
+
+    it.each(['resend', 'cancel'] as const)('%s answers 404 and changes nothing', async (action) => {
+      const { svc, store, delegate } = setup([pending]);
+      for (const organization of [{ id: 6 }, undefined, null]) {
+        await expect(svc[action](1, { organization, user: { id: 1 } })).rejects.toThrow(NotFoundException);
+      }
+      expect(store[0]).toEqual(pending);
+      expect(delegate.update).not.toHaveBeenCalled();
+    });
+
+    it.each(['resend', 'cancel'] as const)('%s works for its own organization', async (action) => {
+      const { svc, delegate } = setup([pending]);
+      await svc[action](1, { organization: { id: 5 }, user: { id: 1 } });
+      expect(delegate.update).toHaveBeenCalledTimes(1);
+    });
+
+    it('an invitation without an organization is not reachable from one', async () => {
+      const { svc } = setup([{ ...pending, organizationId: null }]);
+      await expect(svc.resend(1, { organization: { id: 5 } })).rejects.toThrow(NotFoundException);
+      await expect(svc.resend(1, {})).resolves.toBeTruthy();
+    });
+  });
+
+  it('refuses a second pending invitation for an email, but not after it expires', async () => {
+    const input = { email: 'x@y.com', roleId: 1, organization: { id: 5 }, invitedBy: { id: 1 } };
+    const { svc, store } = setup();
+    await svc.create(input);
+    await expect(svc.create(input)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await svc.create({ ...input, organization: { id: 6 } });
+    store[0].expiresAt = new Date(Date.now() - 1000);
+    await svc.create(input);
+    expect(store).toHaveLength(3);
+  });
+
+  it('refuses a role that does not exist', async () => {
+    const { svc, role, store } = setup();
+    role.findUnique.mockResolvedValue(null);
+    await expect(
+      svc.create({ email: 'x@y.com', roleId: 99, organization: { id: 5 }, invitedBy: { id: 1 } }),
+    ).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    expect(store).toHaveLength(0);
   });
 
   it('rejects unknown invitation token', async () => {

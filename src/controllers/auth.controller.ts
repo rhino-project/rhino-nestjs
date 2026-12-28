@@ -177,6 +177,11 @@ export class AuthController {
     if (!dto?.email || !dto?.password || !dto?.invitationToken) {
       throw new BadRequestException('Email, password and invitationToken required');
     }
+    // Before creating the user: a wrong token must not leave an account behind.
+    const invitation = await this.invitationService.findAcceptable(dto.invitationToken);
+    if (invitation.email !== dto.email) {
+      throw RhinoException.validationFailed({ email: ['Email does not match the invitation'] });
+    }
     const auth = this.config.authConfig();
     const hashed = await this.authService.hashPassword(dto.password);
     const user = await this.prisma.model(auth.userModel).create({
@@ -207,9 +212,10 @@ export class AuthController {
       await this.authService.revokeToken(token);
       throw err;
     }
+    const { password: _password, ...safeUser } = user as any;
     return {
       token,
-      user,
+      user: safeUser,
       ...acceptance,
     };
   }

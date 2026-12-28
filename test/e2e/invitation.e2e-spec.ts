@@ -86,6 +86,18 @@ describe('InvitationController (integration)', () => {
     ).rejects.toThrow(NotFoundException);
   });
 
+  it.each(['resend', 'cancel'] as const)(
+    '%s of an invitation of another organization answers 404, without its token',
+    async (action) => {
+      const env = buildEnv({ models: {} });
+      env.client._data.organizationInvitation = [
+        { id: 1, token: 'OLD', status: 'pending', organizationId: 1, expiresAt: new Date() },
+      ];
+      await expect(env.controllers.invitation[action](ctx(2) as any, '1')).rejects.toThrow(NotFoundException);
+      expect(env.client._data.organizationInvitation[0]).toMatchObject({ token: 'OLD', status: 'pending' });
+    },
+  );
+
   it('cancel marks invitation as cancelled', async () => {
     const env = buildEnv({ models: {} });
     env.client._data.organizationInvitation = [
