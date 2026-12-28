@@ -91,7 +91,7 @@ export class NestedService {
         }
 
         if (op.action === 'delete') {
-          const where: Record<string, any> = { id: op.id, ...this.orgScope(op.model, ctx) };
+          const where = this.recordWhere(op, ctx);
           if (reg.softDeletes) {
             const res = await delegate.updateMany({ where, data: { deletedAt: new Date() } });
             if (res.count === 0) {
@@ -149,11 +149,9 @@ export class NestedService {
           // existing 404/403 ordering must not shift.
           let record: any = null;
           if (op.action === 'update') {
-            const recordWhere: Record<string, any> = {
-              id: op.id,
-              ...this.orgScope(op.model, ctx),
-            };
-            record = await delegate.findFirst({ where: recordWhere }).catch(() => null);
+            record = await delegate
+              .findFirst({ where: this.recordWhere(op, ctx) })
+              .catch(() => null);
           }
 
           const outcome = await this.requests!.attempt(requestClass, {
@@ -198,7 +196,7 @@ export class NestedService {
           const record = await delegate.create({ data: payload });
           results.push({ index: i, model: op.model, action: 'create', id: record.id, data: record });
         } else {
-          const where: Record<string, any> = { id: op.id, ...this.orgScope(op.model, ctx) };
+          const where = this.recordWhere(op, ctx);
           const res = await delegate.updateMany({ where, data: payload });
           if (res.count === 0) {
             throw new BadRequestException({
@@ -218,6 +216,7 @@ export class NestedService {
    * Tenant filter for a nested update/delete `where`, matching what
    * `ResourceService.orgFilter` applies on the single-record endpoints:
    *
+   *   - the organization model itself → `{ id }`
    *   - `belongsToOrganization` model → `{ organizationId }`
    *   - owner-chained model          → the nested relation filter from the
    *                                    resolved `owner` path, e.g. a task owned
@@ -234,6 +233,7 @@ export class NestedService {
     if (!org) return {};
     const reg = this.config.model(modelSlug);
     if (!reg) return {};
+    if (this.config.isOrganizationModel(modelSlug)) return { id: org.id };
     if (reg.belongsToOrganization) return { organizationId: org.id };
     const path = this.config.orgPathFor(modelSlug);
     if (!path || path.length === 0) return {};
@@ -242,6 +242,17 @@ export class NestedService {
       filter = { [path[i]]: filter };
     }
     return filter;
+  }
+
+  /**
+   * The `where` for the row a nested update/delete targets. The organization
+   * model is scoped on `id` too, so there the two conditions are AND-ed: a
+   * plain spread would replace the requested id with the current organization's.
+   */
+  private recordWhere(op: NestedOperation, ctx: NestedExecContext): Record<string, any> {
+    const scope = this.orgScope(op.model, ctx);
+    if ('id' in scope) return { AND: [{ id: op.id }, scope] };
+    return { id: op.id, ...scope };
   }
 
   private camelize(name: string): string {

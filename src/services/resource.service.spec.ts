@@ -416,4 +416,119 @@ describe('ResourceService', () => {
       expect((svc as any).withOrgScope({ id: 1 }, null)).toEqual({ id: 1 });
     });
   });
+
+  describe('the organization model itself', () => {
+    const rows = () => [
+      { id: 1, name: 'One', slug: 'one' },
+      { id: 2, name: 'Two', slug: 'two' },
+    ];
+    const matches = (row: any, where: any): boolean =>
+      Object.entries(where).every(([k, v]) =>
+        k === 'AND' ? (v as any[]).every((w) => matches(row, w)) : row[k] === v,
+      );
+    // A tiny in-memory delegate, so the assertions are about which rows are
+    // reached rather than about the shape of the where.
+    const store = () => {
+      const data = rows();
+      return {
+        data,
+        findMany: jest.fn(async ({ where }: any) => data.filter((r) => matches(r, where))),
+        count: jest.fn(async ({ where }: any) => data.filter((r) => matches(r, where)).length),
+        findFirst: jest.fn(async ({ where }: any) => data.find((r) => matches(r, where)) ?? null),
+        updateMany: jest.fn(async ({ where, data: d }: any) => {
+          const hit = data.filter((r) => matches(r, where));
+          hit.forEach((r) => Object.assign(r, d));
+          return { count: hit.length };
+        }),
+        deleteMany: jest.fn(async ({ where }: any) => {
+          const hit = data.filter((r) => matches(r, where));
+          hit.forEach((r) => data.splice(data.indexOf(r), 1));
+          return { count: hit.length };
+        }),
+        update: jest.fn(async ({ where, data: d }: any) =>
+          Object.assign(data.find((r) => matches(r, where))!, d),
+        ),
+        delete: jest.fn(async ({ where }: any) => {
+          data.splice(data.findIndex((r) => matches(r, where)), 1);
+        }),
+      };
+    };
+    const ctx = { organization: { id: 1 } };
+
+    it('lists only the current organization', async () => {
+      const organization = store();
+      const svc = makeService({ organizations: { model: 'organization' } }, { organization });
+      const res = await svc.findAll('organizations', {}, ctx);
+      expect(res.items.map((r: any) => r.id)).toEqual([1]);
+    });
+
+    it('does not show, update or delete another organization', async () => {
+      const organization = store();
+      const svc = makeService({ organizations: { model: 'organization' } }, { organization });
+
+      expect(await svc.findOne('organizations', '2', {}, ctx)).toBeNull();
+      expect(await svc.update('organizations', '2', { name: 'x' }, ctx)).toBeNull();
+      expect(await svc.update('organizations', '2', {}, ctx)).toBeNull();
+      expect(await svc.delete('organizations', '2', ctx)).toBe(false);
+      expect(await svc.forceDelete('organizations', '2', ctx)).toBe(false);
+      expect(organization.data).toEqual(rows());
+    });
+
+    it('does not trash or restore another organization', async () => {
+      const organization = store();
+      const svc = makeService(
+        { organizations: { model: 'organization', softDeletes: true } },
+        { organization },
+      );
+      expect(await svc.delete('organizations', '2', ctx)).toBe(false);
+      expect(await svc.restore('organizations', '2', ctx)).toBe(false);
+      expect(organization.data).toEqual(rows());
+    });
+
+    it('still shows and updates the current organization', async () => {
+      const organization = store();
+      const svc = makeService({ organizations: { model: 'organization' } }, { organization });
+      expect(await svc.findOne('organizations', '1', {}, ctx)).toMatchObject({ id: 1 });
+      expect(await svc.update('organizations', '1', { name: 'New' }, ctx)).toMatchObject({
+        id: 1,
+        name: 'New',
+      });
+    });
+
+    it('returns the organization after an update that changes its route key', async () => {
+      const organization = store();
+      const svc = makeService(
+        { organizations: { model: 'organization', routeKey: 'slug' } },
+        { organization },
+      );
+      expect(await svc.findOne('organizations', 'two', {}, ctx)).toBeNull();
+      expect(await svc.update('organizations', 'one', { slug: 'uno' }, ctx)).toMatchObject({
+        id: 1,
+        slug: 'uno',
+      });
+    });
+
+    it('honors a custom multiTenant.organizationModel', async () => {
+      const company = store();
+      const config = new RhinoConfigService(
+        normalizeConfig({
+          models: { companies: { model: 'Company' } },
+          multiTenant: { enabled: true, organizationModel: 'company' },
+        }),
+      );
+      const svc = new ResourceService(
+        new PrismaService({ company }),
+        config,
+        new QueryBuilderService(),
+        new ScopeService(),
+      );
+      expect(await svc.findOne('companies', '2', {}, ctx)).toBeNull();
+    });
+
+    it('is not scoped outside an organization', async () => {
+      const organization = store();
+      const svc = makeService({ organizations: { model: 'organization' } }, { organization });
+      expect((await svc.findAll('organizations', {}, {})).items).toHaveLength(2);
+    });
+  });
 });

@@ -59,8 +59,6 @@ src/
 test/
 ├── e2e/                         # HTTP endpoint tests (supertest)
 └── unit/                        # Service and guard unit tests
-stubs/
-└── skills/                      # Claude Code slash command .md files
 ```
 
 ## Features

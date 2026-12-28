@@ -22,7 +22,7 @@ The installer walks you through:
 - Connecting your Prisma client
 - Enabling multi-tenancy
 - Enabling audit trail
-- Setting up Claude Code skills
+- Installing the [Rhino AI skill](https://rhino-project.org), which guides your AI assistant from planning to a tested app
 
 ## Minimum Working Example
 

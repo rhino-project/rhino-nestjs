@@ -158,6 +158,21 @@ export class RhinoConfigService {
     return this.orgPaths.get(slug) ?? null;
   }
 
+  /**
+   * Whether a registered slug IS the tenant model itself
+   * (`multiTenant.organizationModel`, default `'organization'`). Inside an
+   * organization, that resource is scoped to the organization's own row.
+   */
+  isOrganizationModel(slug: string): boolean {
+    const model = this.model(slug)?.model;
+    if (!model) return false;
+    const delegate = (name: string) => name.charAt(0).toLowerCase() + name.slice(1);
+    return (
+      delegate(model) ===
+      delegate(this.config.multiTenant?.organizationModel ?? 'organization')
+    );
+  }
+
   /** Global default route key (root `routeKey`), `'id'` when unset. */
   globalRouteKey(): string {
     return this.config.routeKey ?? 'id';

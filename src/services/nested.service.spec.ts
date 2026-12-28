@@ -112,4 +112,22 @@ describe('NestedService', () => {
       svc.execute([{ model: 'posts', action: 'create', data: {} }], {}),
     ).rejects.toThrow(/not allowed/);
   });
+
+  it.each(['update', 'delete'] as const)(
+    '%s on the organization model targets the requested id AND the current organization',
+    async (action) => {
+      const organization = {
+        updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+        deleteMany: jest.fn().mockResolvedValue({ count: 0 }),
+      };
+      const svc = makeSvc({ organizations: { model: 'organization' } }, { organization });
+      await expect(
+        svc.execute([{ model: 'organizations', action, id: 2, data: { name: 'x' } }], {
+          organization: { id: 1 },
+        }),
+      ).rejects.toThrow(BadRequestException);
+      const call = action === 'update' ? organization.updateMany : organization.deleteMany;
+      expect(call.mock.calls[0][0].where).toEqual({ AND: [{ id: 2 }, { id: 1 }] });
+    },
+  );
 });

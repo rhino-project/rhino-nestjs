@@ -6,7 +6,7 @@
  *   (b) enable multi-tenant mode
  *   (c) set the org identifier column
  *   (d) scaffold an audit-trail Prisma model
- *   (e) install .claude/commands/ AI skill files from stubs/skills
+ *   (e) download the Rhino AI skill into the project
  *
  * Writes a stub config to src/rhino.setup.ts.
  * Appends an AuditLog Prisma model snippet to prisma/schema.prisma.
@@ -17,9 +17,11 @@ import {
   createInterface,
   ask,
   confirm,
+  selectFromList,
   type ReadlineInterface,
 } from '../utils/prompt';
 import { writeFileSafely, appendIfMissing, fileExists } from '../utils/io';
+import { installSkill, type SkillTool } from '../utils/skill-installer';
 
 const AUDIT_LOG_SNIPPET = `
 model AuditLog {
@@ -35,11 +37,19 @@ model AuditLog {
 }
 `;
 
+const GETTING_STARTED_URL = 'https://rhino-project.org/nestjs/getting-started';
+
+const SKILL_CHOICES: Record<string, SkillTool[]> = {
+  'Claude Code (.claude/skills/rhino)': ['claude'],
+  'Cursor, Codex and others (.agents/skills/rhino)': ['agents'],
+  Both: ['claude', 'agents'],
+};
+
 export interface InstallDeps {
   rl?: ReadlineInterface;
   cwd?: string;
-  /** Override skill source dir (for tests). */
-  skillsSourceDir?: string;
+  /** Override the skill download (for tests). */
+  installSkill?: typeof installSkill;
 }
 
 export async function runInstall(deps: InstallDeps = {}): Promise<void> {
@@ -123,16 +133,38 @@ export async function runInstall(deps: InstallDeps = {}): Promise<void> {
   }
 
   // ---------------------------------------------------------------
-  // (e) AI skill files
+  // (e) AI skill
   // ---------------------------------------------------------------
-  const wantSkills = await confirm(
+  const wantSkill = await confirm(
     rl,
-    'Install Rhino AI skills for Claude Code (.claude/commands/)?',
+    'Install the Rhino AI skill in this project?',
     true,
   );
 
-  if (wantSkills) {
-    await installSkills(cwd, deps.skillsSourceDir);
+  if (wantSkill) {
+    const choice = await selectFromList(
+      rl,
+      'Which AI tools do you use?',
+      Object.keys(SKILL_CHOICES),
+    );
+
+    try {
+      const directories = await (deps.installSkill ?? installSkill)(
+        cwd,
+        SKILL_CHOICES[choice],
+      );
+      console.log(`  Rhino skill installed in ${directories.join(' and ')}`);
+      console.log(
+        '  Open your AI assistant here and type /rhino (in Codex, $rhino)',
+      );
+    } catch (error) {
+      console.log(
+        `  Could not download the Rhino skill: ${(error as Error).message}`,
+      );
+      console.log(
+        '  Everything else is installed. Get the skill at https://rhino-project.org',
+      );
+    }
   }
 
   rl.close();
@@ -140,8 +172,9 @@ export async function runInstall(deps: InstallDeps = {}): Promise<void> {
   console.log('\n  Rhino installed successfully!\n');
   console.log('  Next steps:');
   console.log('    1. Review src/rhino.setup.ts');
-  console.log('    2. Add your blueprints to .rhino/blueprints/');
-  console.log('    3. Run: npx rhino blueprint\n');
+  console.log(`    2. Wire AppModule and main.ts: ${GETTING_STARTED_URL}`);
+  console.log('    3. Add your blueprints to .rhino/blueprints/');
+  console.log('    4. Run: npx rhino blueprint\n');
 }
 
 // -----------------------------------------------------------------------
@@ -165,11 +198,13 @@ export const rhinoConfig = {
     // users: { model: 'User', policy: UserPolicy },
   },
   routeGroups: {
-    default: {
-      prefix: '',
-      models: '*' as const,
+    // Sign-in routes. Without \`skipAuth\`, POST /api/auth/login answers 401.
+    auth: {
+      prefix: 'auth',
+      models: [],
+      skipAuth: true,
     },
-  },
+${generateModelRouteGroup(multiTenant)}  },
   multiTenant: {
     enabled: ${multiTenant},
     organizationIdentifierColumn: '${orgIdentifierColumn}',
@@ -185,50 +220,26 @@ export const rhinoConfig = {
 
 // Add to your AppModule imports:
 // RhinoModule.forRoot(rhinoConfig)
+//
+// AppModule and main.ts need a little more wiring (guard, routing${
+    multiTenant ? ', organization URLs' : ''
+  }):
+// ${GETTING_STARTED_URL}
 `;
 }
 
-async function installSkills(
-  cwd: string,
-  overrideSource?: string,
-): Promise<void> {
-  // The skills dir is shipped alongside the package under stubs/skills.
-  // Resolve relative to this file so it works from both source and dist.
-  const skillsSourceDir =
-    overrideSource ??
-    path.resolve(__dirname, '..', '..', '..', 'stubs', 'skills');
-
-  const destDir = path.join(cwd, '.claude', 'commands');
-
-  fs.mkdirSync(destDir, { recursive: true });
-
-  if (!fileExists(skillsSourceDir)) {
-    console.log(
-      '  No skill files found (stubs/skills directory missing). Skipping.',
-    );
-    return;
+function generateModelRouteGroup(multiTenant: boolean): string {
+  if (multiTenant) {
+    return `    // /api/:organization/{model}
+    tenant: {
+      prefix: ':organization',
+      models: '*' as const,
+    },
+`;
   }
-
-  const files = fs
-    .readdirSync(skillsSourceDir)
-    .filter((f) => f.startsWith('rhino-') && f.endsWith('.md'));
-
-  if (files.length === 0) {
-    console.log('  No rhino-*.md skill files found. Skipping.');
-    return;
-  }
-
-  let installed = 0;
-  for (const file of files) {
-    const src = path.join(skillsSourceDir, file);
-    const dest = path.join(destDir, file);
-    fs.copyFileSync(src, dest);
-    console.log(`  Installed: .claude/commands/${file}`);
-    installed++;
-  }
-
-  console.log(`\n  ${installed} Rhino skills installed to .claude/commands/`);
-  console.log(
-    '  Run any skill in Claude Code: /rhino-feature, /rhino-review, etc.',
-  );
+  return `    default: {
+      prefix: '',
+      models: '*' as const,
+    },
+`;
 }

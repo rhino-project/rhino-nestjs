@@ -84,6 +84,8 @@ export class ResourceService {
   /**
    * Resolve Prisma where filter for the current org context.
    *
+   * - the organization model itself → `{ id }`, so a tenant only ever reaches
+   *   its own row.
    * - `belongsToOrganization` → direct `{ organizationId }` (unchanged).
    * - `owner` chain (indirect tenancy resolved at boot by
    *   `RhinoConfigService.orgPathFor`) → nested relation filter, e.g.
@@ -94,6 +96,7 @@ export class ResourceService {
     if (!org) return null;
     const reg = this.config.model(modelSlug);
     if (!reg) return null;
+    if (this.config.isOrganizationModel(modelSlug)) return { id: org.id };
     if (reg.belongsToOrganization) return { organizationId: org.id };
     const path = this.config.orgPathFor(modelSlug);
     if (!path || path.length === 0) return null;
@@ -325,7 +328,10 @@ export class ResourceService {
     if (orgScope) {
       const res = await delegate.updateMany({ where, data: payload });
       if (res.count === 0) return null;
-      return delegate.findFirst({ where });
+      // Re-read the organization by primary key: the write may have changed the
+      // route key (typically `slug`) the original `where` matched on.
+      const reread = this.config.isOrganizationModel(modelSlug) ? { ...orgScope } : where;
+      return delegate.findFirst({ where: reread });
     }
     // A custom route key is not guaranteed unique for Prisma's typed `update`
     // where — resolve the record first, then mutate by primary key. Mirrors

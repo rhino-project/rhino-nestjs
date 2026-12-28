@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import * as ts from 'typescript';
 import { runInstall } from './install.command';
 import type { ReadlineInterface } from '../utils/prompt';
 
@@ -67,6 +68,32 @@ describe('runInstall', () => {
     expect(content).toContain("organizationIdentifierColumn: 'slug'");
   });
 
+  it('generates a sign-in group and the model group for the chosen mode', async () => {
+    const generate = async (answers: string[]) => {
+      const cwd = fs.mkdtempSync(path.join(tmpDir, 'app-'));
+      await runInstall({ rl: mockRl(answers), cwd });
+      const source = fs.readFileSync(path.join(cwd, 'src', 'rhino.setup.ts'), 'utf8');
+      const js = ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.CommonJS },
+      }).outputText;
+      const mod = { exports: {} as any };
+      new Function('module', 'exports', 'require', js)(mod, mod.exports, () => ({}));
+      return mod.exports.rhinoConfig;
+    };
+
+    const single = await generate(['y', 'n', 'n', 'n']);
+    expect(single.routeGroups).toEqual({
+      auth: { prefix: 'auth', models: [], skipAuth: true },
+      default: { prefix: '', models: '*' },
+    });
+
+    const multi = await generate(['y', 'y', 'slug', 'n', 'n']);
+    expect(multi.routeGroups).toEqual({
+      auth: { prefix: 'auth', models: [], skipAuth: true },
+      tenant: { prefix: ':organization', models: '*' },
+    });
+  });
+
   it('appends AuditLog snippet to prisma/schema.prisma', async () => {
     // Create existing schema
     const schemaDir = path.join(tmpDir, 'prisma');
@@ -98,46 +125,56 @@ describe('runInstall', () => {
     expect(count).toBe(1);
   });
 
-  it('installs skill files from the provided source dir', async () => {
-    // Create a fake skills source dir with two files
-    const skillsDir = path.join(tmpDir, 'fake-skills');
-    fs.mkdirSync(skillsDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(skillsDir, 'rhino-feature.md'),
-      '# Feature skill',
-    );
-    fs.writeFileSync(
-      path.join(skillsDir, 'rhino-review.md'),
-      '# Review skill',
-    );
+  it('installs the skill for the chosen tools', async () => {
+    const installSkill = jest
+      .fn()
+      .mockResolvedValue(['.claude/skills/rhino', '.agents/skills/rhino']);
 
-    // yes to stub, no to multi-tenant, no to audit, yes to skills
-    const rl = mockRl(['y', 'n', 'n', 'y']);
-    await runInstall({ rl, cwd: tmpDir, skillsSourceDir: skillsDir });
+    // stub? no, multi-tenant? no, audit? no, skill? yes, tools: both
+    const rl = mockRl(['n', 'n', 'n', 'y', '3']);
+    await runInstall({ rl, cwd: tmpDir, installSkill });
 
-    const commandsDir = path.join(tmpDir, '.claude', 'commands');
-    expect(fs.existsSync(path.join(commandsDir, 'rhino-feature.md'))).toBe(
-      true,
-    );
-    expect(fs.existsSync(path.join(commandsDir, 'rhino-review.md'))).toBe(
-      true,
+    expect(installSkill).toHaveBeenCalledWith(tmpDir, ['claude', 'agents']);
+    expect(consoleSpy).toHaveBeenCalledWith(
+      '  Rhino skill installed in .claude/skills/rhino and .agents/skills/rhino',
     );
   });
 
-  it('skips skills gracefully when source dir is missing', async () => {
-    // yes to stub, no to multi-tenant, no to audit, yes to skills
-    const rl = mockRl(['y', 'n', 'n', 'y']);
+  it('defaults to Claude Code', async () => {
+    const installSkill = jest.fn().mockResolvedValue(['.claude/skills/rhino']);
     await runInstall({
-      rl,
+      rl: mockRl(['n', 'n', 'n', '', '']),
       cwd: tmpDir,
-      skillsSourceDir: path.join(tmpDir, 'nonexistent-skills'),
+      installSkill,
     });
-    // No .claude/commands dir should be created with skill files
-    const commandsDir = path.join(tmpDir, '.claude', 'commands');
-    // The dir may be created, but there should be no md files
-    if (fs.existsSync(commandsDir)) {
-      const files = fs.readdirSync(commandsDir);
-      expect(files.length).toBe(0);
-    }
+
+    expect(installSkill).toHaveBeenCalledWith(tmpDir, ['claude']);
+  });
+
+  it('downloads nothing when the user says no', async () => {
+    const installSkill = jest.fn();
+    await runInstall({
+      rl: mockRl(['n', 'n', 'n', 'n']),
+      cwd: tmpDir,
+      installSkill,
+    });
+
+    expect(installSkill).not.toHaveBeenCalled();
+  });
+
+  it('finishes the wizard when the download fails', async () => {
+    const installSkill = jest.fn().mockRejectedValue(new Error('no network'));
+    await runInstall({
+      rl: mockRl(['n', 'n', 'n', 'y', '1']),
+      cwd: tmpDir,
+      installSkill,
+    });
+
+    expect(consoleSpy).toHaveBeenCalledWith(
+      '  Could not download the Rhino skill: no network',
+    );
+    expect(consoleSpy).toHaveBeenCalledWith(
+      '\n  Rhino installed successfully!\n',
+    );
   });
 });
